@@ -1,4 +1,4 @@
-import {handleAuthRequest,handleAuthProxyRequest} from '@neon/auth/server';
+const authSDK = () => import('@neon/auth/server');
 
 const escape = value => String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const date=new Intl.DateTimeFormat('en-IN',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Kolkata'});
@@ -21,7 +21,7 @@ export function card(row,admin){
   return '<article><header><b>'+escape(sender)+'</b><time>'+date.format(received_at)+' IST</time></header><small>'+escape(email)+'</small><p>'+escape(message)+'</p><footer><small>'+(safe?'Review the draft before sending':'Check the address before replying')+'</small>'+(safe?'<a rel="noopener noreferrer" target="_blank" href="'+escape(url.href)+'">Reply in Gmail</a>':'')+'</footer></article>';
 }
 
-export async function inbox(req,res,db,env=process.env,check=handleAuthRequest){
+export async function inbox(req,res,db,env=process.env,check){
   const {INBOX_KEY:key,INBOX_EMAIL:email,INBOX_ORIGIN:origin,AUTH_BASE:baseUrl,AUTH_COOKIE_SECRET:cookieSecret}=env;
   if(!key||!email||!origin||!baseUrl||!cookieSecret||!req.url.startsWith('/'+key))return false;
   const root='/'+key, url=new URL(req.url,origin);
@@ -41,6 +41,7 @@ export async function inbox(req,res,db,env=process.env,check=handleAuthRequest){
   const headers={'cookie':req.headers.cookie||'',origin,'content-type':'application/json'};
   async function proxy(path,body){
     const request=new Request(origin+root+(body?'':url.search),{headers,method:body?'POST':'GET',body:body&&JSON.stringify(body)});
+    const {handleAuthProxyRequest}=await authSDK();
     const result=await handleAuthProxyRequest({baseUrl,path,request,cookieSecret});
     const cookies=result.headers.getSetCookie();
     if(cookies.length)res.setHeader('Set-Cookie',cookies);
@@ -66,6 +67,7 @@ export async function inbox(req,res,db,env=process.env,check=handleAuthRequest){
     return result.ok?go(root):send(403,entry('Sign-in expired. Please try again.'));
   }
   if(!headers.cookie.includes('neon-auth.session_token='))return send(200,entry());
+  check ??= (await authSDK()).handleAuthRequest;
   const read=async path=>{
     const r=await check(baseUrl,new Request(origin+root,{headers}),path);
     return r.ok?r.json():null;
