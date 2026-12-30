@@ -2,7 +2,7 @@
 
 Shivam Goel | Portfolio
 
-Static HTML, CSS and JavaScript on Vercel, a Node.js 24 contact API on Render, and PostgreSQL for private enquiries. The 72 WebP images in public/spin are the interactive 3D turntable. The résumé and web portrait are public assets.
+Static HTML, CSS and JavaScript on Vercel, a Node.js 24 contact API on Render, and PostgreSQL for private enquiries. The front-only ID card uses pointer events and a damped spring. The résumé QR resolves through the /CV rewrite on the production domain. The résumé and web portrait are public assets.
 
 ## Deployment
 
@@ -13,7 +13,11 @@ Static HTML, CSS and JavaScript on Vercel, a Node.js 24 contact API on Render, a
 
 ## Reading messages
 
-Run this in a private database console. Only grant database access to authorized users.
+Configure Google Identity Services with a Web OAuth client. Add the Render HTTPS origin to Authorized JavaScript origins. Set GOOGLE_CLIENT_ID, INBOX_ORIGIN (the exact Render origin), INBOX_EMAIL (lowercase owner Gmail address) and INBOX_KEY (a long random URL segment) in the service environment. Never commit the private link or any session credentials.
+
+Bookmark the Render origin followed by a slash and the INBOX_KEY value. The one-time login challenge lasts ten minutes. The server checks the Google ID token and verified owner email before querying the inbox. Sessions are local to one Render instance and expire after one hour or on restart. Reply opens a Gmail draft for review.
+
+For direct access, run this in a private database console. Only grant database access to authorized users.
 
 ```sql
 SELECT received_at, sender, email, message
@@ -29,3 +33,8 @@ Messages remain until deleted by the owner. Review and remove old messages perio
 Use Node.js 24. Install the server dependencies with `npm ci --prefix server`. Set DATABASE_URL to a local PostgreSQL URL and FRONTEND_ORIGIN to http://127.0.0.1:4173. Run `npm start --prefix server` and in a separate terminal run `node build.mjs` then `python -m http.server 4173 --bind 127.0.0.1 --directory dist`. The local build uses the API at http://127.0.0.1:8080 by default.
 
 Run `npm test --prefix server` for the API checks. Set TEST_DATABASE_URL to a disposable local Postgres database for the integration test. It uses a randomly named schema and drops that schema at the end.
+
+
+## Portfolio visuals
+
+The AppTeam screenshot was captured from a local production build of ShivamGoel82/AppTeam-Website at 1440 × 900. The NIMBUS phone layouts illustrate the game flow with role illustrations and marks from appteam-nith/Nimbus-2k26-Frontend. The Fire Weather form is a mockup using the input order from ShivamGoel82/Fire-Weather-Index-Prediction. Its sample inputs [33, 54, 13, 0, 88.2, 9.9, 6.4, 1, 0] give a rounded Ridge prediction of 7.77. Brand icons come from Simple Icons. When changing the production domain update the QR SVG, canonical URL and social preview metadata together.

@@ -20,105 +20,144 @@ function highlight(){
  for(const a of links)if(a===current)a.setAttribute('aria-current','location');else a.removeAttribute('aria-current');
 }
 window.addEventListener('scroll',highlight,{passive:true});highlight();
-// The turntable uses 72 views of the same Cycles model. Prioritize the
-// requested angle, then fill in the gaps between the coarser views.
-const stage=$('.stage'), control=$('.machine'), image=$('.model');
-let frame=0,visible=0,start=null,idle=0,animated=false,animationId;
-let is3D=false;
-const count=72,wrap=n=>(Math.round(n)%count+count)%count;
-const cache=new Map([[0,image.src]]),pending=new Set();
-const distance=(a,b)=>Math.min(wrap(a-b),wrap(b-a));
-function showBest(){
-  let best=visible;
-  for(const n of cache.keys())if(distance(frame,n)<distance(frame,best))best=n;
-  if(best!==visible){image.src=cache.get(best); visible=best}
+// Keep the lanyard anchored at the top. Pointer displacement sets the
+// pendulum angle, while vertical pull extends only the hanging strap.
+let idle;
+const rig=$('.rig'),badge=$('.badge'),stage=$('.stage');
+const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
+let grab,raf=0,last=0,dragged=false;
+let angle=0,velocity=0,pull=0,speed=0,tiltX=0,tiltY=0;
+function paint(){
+ rig.style.setProperty('--swing',angle+'deg');
+ rig.style.setProperty('--pull',pull+'px');
+ badge.style.transform='rotateX('+tiltX+'deg) rotateY('+tiltY+'deg)';
 }
-function load(n){
-  if(cache.has(n)||pending.has(n))return;
-  pending.add(n);
-  const pic=new Image();
-  pic.onload=()=>{pending.delete(n);cache.set(n,pic.src);showBest();fill()};
-  pic.onerror=()=>{pending.delete(n);fill()};
-  pic.src='spin/'+String(n).padStart(2,'0')+'.webp';
-}
-let queue=[];
-function fill(){
-  while(pending.size<5 && queue.length && is3D)load(queue.shift());
-}
-function prepare(){
-  if(!animated){
-    animated=true;
-    for(const step of [6,3,1])for(let i=step;i<=36;i+=step)queue.push(wrap(-i),wrap(i));
-    queue=[...new Set(queue)];
-  }
-  fill();
-}
-function setFrame(n){
-  frame=wrap(n);
-  control.setAttribute('aria-valuenow',frame*5);
-  control.setAttribute('aria-valuetext',frame*5+' degrees');
-  load(frame);showBest();
-  stage.classList.toggle('moving',frame!==0||!!start);
-}
-function rotateBy(delta){
-  cancelAnimationFrame(animationId);
-  if(stationary()){setFrame(frame+delta);return}
-  const first=frame, then=performance.now();
-  function tick(t){
-    const f=Math.min(1,(t-then)/Math.max(270,Math.abs(delta)*14));
-    setFrame(first+delta*(1-Math.pow(1-f,3)));
-    if(f<1)animationId=requestAnimationFrame(tick);
-  }
-  animationId=requestAnimationFrame(tick);
-}
-control.addEventListener('pointerenter',()=>{if(is3D) prepare()});
-control.addEventListener('pointerdown',e=>{
-  if(!is3D||!e.isPrimary||e.button!==0)return;
-  cancelAnimationFrame(animationId);prepare();control.setPointerCapture(e.pointerId);
-  start={x:e.clientX,frame,id:e.pointerId,dragged:false};
-});
-control.addEventListener('pointermove',e=>{
-  if(!start||start.id!==e.pointerId)return;
-  const dx=e.clientX-start.x;
-  if(Math.abs(dx)>4) start.dragged=true;
-  if(start.dragged)setFrame(start.frame-dx/control.clientWidth*65);
-});
-function finish(e){
-  if(!start||start.id!==e.pointerId)return;
-  const wasDrag=start.dragged;
-  start=null;
-  if(!wasDrag && e.type==='pointerup') rotateBy(frame===0?-12:frame>36?72-frame:-frame);
-  else setFrame(frame);
-}
-control.addEventListener('pointerup',finish);
-control.addEventListener('pointercancel',finish);
-control.addEventListener('lostpointercapture',finish);
-control.addEventListener('keydown',e=>{
- if(!is3D)return;
- const keys={ArrowRight:-1,ArrowLeft:1,ArrowUp:1,ArrowDown:-1,Home:-frame,End:71-frame,' ':12,Enter:12};
- if(Object.hasOwn(keys,e.key)){
-  e.preventDefault();prepare();cancelAnimationFrame(animationId);setFrame(frame+keys[e.key]);
+function settle(now){
+ const dt=clamp((now-last)/1000,0.001,.024);
+ last=now;
+ velocity+=(-63*angle-6.6*velocity)*dt;
+ speed+=(-155*pull-13*speed)*dt;
+ angle+=velocity*dt;pull+=speed*dt;
+ tiltX*=Math.exp(-12*dt);tiltY*=Math.exp(-12*dt);
+ if(Math.abs(angle)+Math.abs(velocity)+Math.abs(speed)+Math.abs(pull)+Math.abs(tiltX)+Math.abs(tiltY)<.04 || stationary()){
+  resetRig();return;
  }
-});
-
-// Flip the ID card while keeping the lanyard fixed to its top edge.
-const front=$('.front'),back=$('.back'),returnButton=$('.return');
-function flip(toComputer){
- is3D=toComputer;
- cancelAnimationFrame(animationId);start=null;
- document.documentElement.dataset.mode=toComputer?'3':'2';
- front.inert=toComputer;back.inert=!toComputer;
- if(toComputer){setFrame(0);prepare();control.focus({preventScroll:true})}
- else front.focus({preventScroll:true});
+ paint();raf=requestAnimationFrame(settle);
 }
-front.onclick=()=>flip(true);
-returnButton.onclick=()=>flip(false);
-back.addEventListener('keydown',e=>{if(e.key==='Escape')flip(false)});
+function resetRig(){
+ cancelAnimationFrame(raf);
+ grab=null;raf=angle=velocity=pull=speed=tiltX=tiltY=0;
+ rig.classList.remove('held','lit');
+ paint();
+}
+function release(){
+ if(!grab)return;
+ if(dragged&&!stationary()){
+  navigator.vibrate?.(10);
+  velocity=clamp(velocity,-72,72);
+  if(pull>4)speed=Math.min(speed,0);
+ }
+ grab=null;rig.classList.remove('held','lit');
+ last=performance.now();raf=requestAnimationFrame(settle);
+}
+function illuminate(e){
+ const r=stage.getBoundingClientRect();
+ const x=clamp((e.clientX-r.left)/r.width,0,1),y=clamp((e.clientY-r.top)/r.height,0,1);
+ tiltX=(.5-y)*12;tiltY=(x-.5)*17;
+ badge.style.setProperty('--shine',x*100+'%');
+ badge.style.setProperty('--light',y*100+'%');
+ rig.classList.add('lit');
+}
+rig.onpointerdown=e=>{
+ if(!e.isPrimary||e.button!==0)return;
+ dragged=false;
+ if(stationary())return;
+ cancelAnimationFrame(raf);
+ grab={x:e.clientX,y:e.clientY,angle,pull,id:e.pointerId,t:e.timeStamp};
+ velocity=speed=0;
+ rig.classList.add('held');
+ illuminate(e);paint();
+};
+rig.onpointermove=e=>{
+ if(stationary()||!e.isPrimary)return;
+ if(!grab){
+  if(e.pointerType==='mouse'&&!e.buttons){illuminate(e);paint()}
+  return;
+ }
+ if(grab.id!==e.pointerId)return;
+ const dx=e.clientX-grab.x,dy=e.clientY-grab.y;
+ if(!dragged&&Math.hypot(dx,dy)<6)return;
+ if(!dragged){rig.setPointerCapture(e.pointerId);dragged=true}
+ const width=rig.offsetWidth;
+ const max=matchMedia('(max-width:760px)').matches?13:23;
+ const next=clamp(grab.angle-dx*48/width,-max,max);
+ const stretch=clamp(grab.pull+dy*.52,-width*.05,width*.205);
+ const dt=Math.max(.008,(e.timeStamp-grab.t)/1000);
+ velocity=.55*velocity+.45*(next-angle)/dt;
+ speed=clamp((stretch-pull)/dt,-250,250);
+ grab.t=e.timeStamp;
+ angle=next;pull=stretch;
+ illuminate(e);paint();
+};
+rig.onpointerleave=()=>{
+ if(grab||stationary())return;
+ rig.classList.remove('lit');
+ tiltX=tiltY=0;paint();
+};
+for(const name of ['pointerup','pointercancel','lostpointercapture']){
+ window.addEventListener(name,e=>{if(grab?.id===e.pointerId)release()});
+}
+window.addEventListener('blur',resetRig);
+// Use device tilt only when the browser already supplies readings.
+// Direct touch always takes priority. No permission prompt or sensor storage.
+if(navigator.maxTouchPoints && 'DeviceOrientationEvent' in window){
+ let baseline=null;
+ window.addEventListener('deviceorientation',e=>{
+  if(stationary()||grab||raf||document.hidden||$('.hero').classList.contains('offstage')){
+   baseline=null;
+   return;
+  }
+  if(!Number.isFinite(e.beta)||!Number.isFinite(e.gamma))return;
+  baseline??={beta:e.beta,gamma:e.gamma};
+  const x=clamp((e.gamma-baseline.gamma)/30,-1,1);
+  const y=clamp((e.beta-baseline.beta)/30,-1,1);
+  tiltY+=(x*7-tiltY)*.18;
+  tiltX+=(-y*5-tiltX)*.18;
+  badge.style.setProperty('--shine',(50+tiltY*6)+'%');
+  badge.style.setProperty('--light',(50-tiltX*8)+'%');
+  rig.classList.toggle('lit',Math.abs(tiltX)+Math.abs(tiltY)>1);
+  paint();
+ },{passive:true});
+}
+rig.addEventListener('click',e=>{
+ if(dragged&&e.detail!==0){e.preventDefault();e.stopImmediatePropagation()}
+},true);
+function filterProjects(type){
+ for(const chip of all('[data-filter]'))chip.setAttribute('aria-pressed',String(chip.dataset.filter===type));
+ for(const card of all('.card'))card.hidden=type!=='all'&&card.dataset.type!==type;
+}
+for(const chip of all('[data-filter]'))chip.onclick=()=>filterProjects(chip.dataset.filter);
+$('.role').onclick=()=>filterProjects('full');
+for(const link of all('[data-all]'))link.onclick=()=>filterProjects('all');
+const milestones=all('.timeline li');
+function timeline(){
+ const threshold=innerHeight*.8;
+ for(const item of milestones)item.classList.toggle('reached',stationary()||item.getBoundingClientRect().top+35<=threshold);
+}
+window.addEventListener('scroll',timeline,{passive:true});
+window.addEventListener('resize',timeline);
+timeline();
 const dialog=$('dialog');
-all('.project').forEach(button=>button.onclick=()=>{
-  $('.dialogbody').replaceChildren($('#'+button.dataset.project).content.cloneNode(true));
-  dialog.showModal();dialog.scrollTop=0;
-});
+for(const button of all('[data-project]')){
+ const template=document.getElementById(button.dataset.project);
+ button.onclick=()=>{
+  const content=template.content.cloneNode(true);
+  $('.dialogbody').replaceChildren(content);
+  dialog.showModal();
+  dialog.scrollTop=0;
+ };
+}
+dialog.addEventListener('close',()=>$('.dialogbody').replaceChildren());
 $('.close').onclick=()=>dialog.close();
 dialog.onclick=e=>{
  if(e.target===dialog){
@@ -128,12 +167,12 @@ dialog.onclick=e=>{
 };
 const pause=$('#pause');
 pause.hidden=reduced.matches;
-reduced.onchange=()=>{pause.hidden=reduced.matches};
+reduced.onchange=()=>{pause.hidden=reduced.matches;resetRig();timeline();if(stationary())stopSort()};
 pause.onclick=()=>{
  const stopped=document.documentElement.classList.toggle('paused');
  pause.setAttribute('aria-pressed',String(stopped));
  pause.textContent=stopped?'Resume motion':'Pause motion';
- if(stopped)stopSort();
+ if(stopped){stopSort();resetRig()}timeline();
 };
 function countUp(){
  for(const value of all('[data-count]')){
@@ -158,7 +197,7 @@ if('IntersectionObserver' in window){
   }
  });
  io.observe($('.hero'));
- for(const el of all('.heading,.record,.card,.tools article,.block>h2,#about li,.contactcols>div')){
+ for(const el of all('.heading,.record,.card,.tools article,.block>h2,.contactcols>div')){
   if(el.getBoundingClientRect().top>=innerHeight)el.classList.add('reveal','waiting');
   io.observe(el);
  }
