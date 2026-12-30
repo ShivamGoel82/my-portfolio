@@ -1,3 +1,4 @@
+import {inbox} from "./inbox.js";
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 
@@ -58,6 +59,7 @@ export function api(db, origin) {
         await db.query('SELECT 1');
         return reply(200);
       }
+      if(await inbox(req,res,db)) return;
       if(req.url!=='/api/contact') return reply(404);
       if(req.headers.origin!==origin) return reply(403);
       res.setHeader('Access-Control-Allow-Origin',origin);
