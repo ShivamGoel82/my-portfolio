@@ -1,4 +1,4 @@
-const authSDK = () => import('@neon/auth/server');
+import {randomBytes} from "node:crypto";
 
 const escape = value => String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const date=new Intl.DateTimeFormat('en-IN',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Kolkata'});
@@ -21,62 +21,125 @@ export function card(row,admin){
   return '<article><header><b>'+escape(sender)+'</b><time>'+date.format(received_at)+' IST</time></header><small>'+escape(email)+'</small><p>'+escape(message)+'</p><footer><small>'+(safe?'Review the draft before sending':'Check the address before replying')+'</small>'+(safe?'<a rel="noopener noreferrer" target="_blank" href="'+escape(url.href)+'">Reply in Gmail</a>':'')+'</footer></article>';
 }
 
-export async function inbox(req,res,db,env=process.env,check){
-  const {INBOX_KEY:key,INBOX_EMAIL:email,INBOX_ORIGIN:origin,AUTH_BASE:baseUrl,AUTH_COOKIE_SECRET:cookieSecret}=env;
-  if(!key||!email||!origin||!baseUrl||!cookieSecret||!req.url.startsWith('/'+key))return false;
-  const root='/'+key, url=new URL(req.url,origin);
-  if(![root,root+'/login',root+'/logout'].includes(url.pathname))return false;
+// Single Render instance. Restarting the service invalidates all sessions.
+const pending = new Map(), sessions = new Map();
+const SID = '__Host-inbox', FLOW = '__Host-google-flow';
+const random = () => randomBytes(32).toString('base64url');
+const login = '/auth/google';
+const cookie = (name,value,ttl) => name+'='+value+'; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age='+ttl;
+function remember(map, data, seconds) {
+  const id = random();
+  if(map.size >= 512) map.delete(map.keys().next().value);
+  map.set(id,{...data,expires:Date.now()+seconds*1000});
+  return cookie(map===sessions?SID:FLOW,id,seconds);
+}
+function read(map,id) {
+  const data=map.get(id);
+  if(data?.expires>Date.now()) return data;
+  map.delete(id);
+}
+async function verify(credential,audience) {
+  const {OAuth2Client}=await import('google-auth-library');
+  const ticket=await new OAuth2Client(audience).verifyIdToken({idToken:credential,audience});
+  return ticket.getPayload();
+}
+
+function googlePage(clientId,nonce,scriptNonce) {
+  return `<section><small>Shivam Goel / Portfolio</small>
+  <h1>Private inbox</h1>
+  <p>Use the Google account linked to this portfolio.</p>
+  <div id="google"></div><p role="status" id="status">Loading Google sign-in…</p></section>
+  <script nonce="${scriptNonce}">
+  const statusLine=document.getElementById('status');
+  const delay=setTimeout(()=>statusLine.textContent='Google sign-in could not load. Check your connection and reload.',12000);
+  async function finish({credential}) {
+    statusLine.textContent='Verifying your account…';
+    try {
+      const response=await fetch('/auth/google',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential})});
+      if(response.ok) { location.replace('/auth/google'); return; }
+      statusLine.textContent=response.status===403?'Access denied. Choose the approved Google account.':'Sign-in expired. Open your private link again.';
+    } catch {statusLine.textContent='Could not reach the server. Try again.'}
+  }
+  function start() {
+    google.accounts.id.initialize({client_id:${JSON.stringify(clientId)},nonce:${JSON.stringify(nonce)},callback:finish,ux_mode:'popup',auto_select:false});
+    google.accounts.id.renderButton(document.getElementById('google'),{theme:'outline',size:'large',text:'continue_with',shape:'pill'});
+    clearTimeout(delay);
+    statusLine.textContent='';
+  }
+  </script><script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script nonce="${scriptNonce}">window.addEventListener('load',()=>{if(window.google?.accounts?.id) start()})</script>`;
+}
+
+export async function inbox(req,res,db,env=process.env,check=verify){
+  const {INBOX_KEY:key,INBOX_EMAIL:email,INBOX_ORIGIN:origin,GOOGLE_CLIENT_ID:clientId}=env;
+  if(!key||!email||!origin)return false;
+  const root='/'+key, path=req.url.split('?')[0];
+  if(![root,root+'/logout',login].includes(path))return false;
+  const cookies=Object.fromEntries((req.headers.cookie||'').split(/; */).map(v=>v.split('=')));
+  const sid=cookies[SID], flow=cookies[FLOW];
+  const session=read(sessions,sid);
+  const allowed=!!session && session.email===email && session.clientId===clientId;
+  const challenge=read(pending,flow);
+  if(path===login&&!challenge&&!allowed)return false;
   res.setHeader('Cache-Control','private, no-store');
   res.setHeader('X-Robots-Tag','noindex, nofollow, noarchive');
   res.setHeader('Referrer-Policy','same-origin');
-  res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
+  res.setHeader('X-Frame-Options','DENY');
+  const policy="default-src 'none'; style-src 'unsafe-inline' https://accounts.google.com/gsi/; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+  res.setHeader('Content-Security-Policy',policy);
   const send=(status,body)=>{
     res.writeHead(status,{'Content-Type':'text/html; charset=utf-8'});
     res.end('<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Portfolio inbox</title><style>'+css+'</style><main>'+body+'</main></html>');
     return true;
   };
   const go=location=>{res.writeHead(303,{Location:location});res.end();return true};
-  const signout='<form action="'+root+'/logout" method="post"><button>Sign out</button></form>';
-  const entry=(note='Only the approved Google account can open this inbox.')=>'<section><small>Shivam Goel / Portfolio</small><h1>Private inbox</h1><p>'+note+'</p><form method="post" action="'+root+'/login"><button>Continue with Google</button></form></section>';
-  const headers={'cookie':req.headers.cookie||'',origin,'content-type':'application/json'};
-  async function proxy(path,body){
-    const request=new Request(origin+root+(body?'':url.search),{headers,method:body?'POST':'GET',body:body&&JSON.stringify(body)});
-    const {handleAuthProxyRequest}=await authSDK();
-    const result=await handleAuthProxyRequest({baseUrl,path,request,cookieSecret});
-    const cookies=result.headers.getSetCookie();
-    if(cookies.length)res.setHeader('Set-Cookie',cookies);
-    return result;
-  }
   if(req.method==='POST'){
     if(req.headers.origin!==origin)return send(403,'Access denied');
-    if(url.pathname===root+'/logout'){
-      await proxy('sign-out',{});
-      res.setHeader('Set-Cookie',['session_token','session_data','session_challenge'].map(n=>'__Secure-neon-auth.'+n+'=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax'));
+    if(path===root+'/logout'){
+      sessions.delete(sid);pending.delete(flow);
+      res.setHeader('Set-Cookie',[cookie(SID,'',0),cookie(FLOW,'',0)]);
       return go(root);
     }
-    if(url.pathname!==root+'/login')return false;
-    const response=await proxy('sign-in/social',{provider:'google',callbackURL:origin+root,disableRedirect:true});
-    const data=await response.json().catch(()=>null);
-    if(!response.ok||!data?.url||new URL(data.url).protocol!=='https:')return send(502,entry('Google sign-in is unavailable. Please try again.'));
-    return go(data.url);
+    if(path!==login||!challenge||!clientId)return false;
+    if(req.headers['content-type']?.split(';')[0]!=='application/json')return send(415,'Expected JSON');
+    let size=0; const parts=[];
+    for await(const part of req){
+      size+=part.length;
+      if(size>12288)return send(413,'Too large');
+      parts.push(part);
+    }
+    let claims;
+    try {
+      const {credential}=JSON.parse(Buffer.concat(parts).toString());
+      if(!credential||typeof credential!=='string')throw Error();
+      claims=await check(credential,clientId);
+    } catch {return send(403,'Invalid Google sign-in')}
+    if(!claims?.sub || !['accounts.google.com','https://accounts.google.com'].includes(claims.iss)
+      || claims.aud!==clientId || !(claims.exp>Date.now()/1000) || claims.nonce!==challenge.nonce
+      || claims.email_verified!==true || claims.email?.toLowerCase()!==email)return send(403,'Access denied');
+    if(!read(pending,flow))return send(401,'Expired');
+    pending.delete(flow);sessions.delete(sid);
+    res.setHeader('Set-Cookie',[cookie(FLOW,'',0),remember(sessions,{email,clientId,sub:claims.sub},3600)]);
+    res.writeHead(204);res.end();return true;
   }
-  if(req.method!=='GET'||url.pathname!==root)return false;
-  if(url.searchParams.has('neon_auth_session_verifier')){
-    if(!headers.cookie.includes('neon-auth.session_chall'))return send(403,entry('Sign-in expired. Please try again.'));
-    const result=await proxy('get-session');
-    return result.ok?go(root):send(403,entry('Sign-in expired. Please try again.'));
+  if(req.method!=='GET'||path===root+'/logout')return false;
+  if(!clientId||!/^\d+-[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId))
+    return send(503,'<section><h1>Private inbox</h1>Google sign-in is awaiting configuration.</section>');
+  if(path===login){
+    if(allowed)return go(root);
+    const nonce=random();
+    res.setHeader('Referrer-Policy','strict-origin-when-cross-origin');
+    res.setHeader('Cross-Origin-Opener-Policy','same-origin-allow-popups');
+    res.setHeader('Content-Security-Policy',policy+"; script-src 'nonce-"+nonce+"' https://accounts.google.com/gsi/client; connect-src 'self' https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/; img-src data: https://accounts.google.com");
+    return send(200,googlePage(clientId,challenge.nonce,nonce));
   }
-  if(!headers.cookie.includes('neon-auth.session_token='))return send(200,entry());
-  check ??= (await authSDK()).handleAuthRequest;
-  const read=async path=>{
-    const r=await check(baseUrl,new Request(origin+root,{headers}),path);
-    return r.ok?r.json():null;
-  };
-  const session=await read('get-session');
-  if(!session?.user||!session.session)return send(401,entry('Please sign in again.'));
-  const u=session.user;
-  if(u.emailVerified!==true||u.email?.toLowerCase()!==email||!((await read('list-accounts'))?.some(a=>a.providerId==='google'&&(!a.userId||a.userId===u.id))))
-    return send(403,'<section><h1>Access denied</h1>'+signout+'</section>');
+  if(!allowed){
+    pending.delete(flow);
+    res.setHeader('Set-Cookie',remember(pending,{nonce:random()},600));
+    return go(login);
+  }
+  const url=new URL(req.url,origin);
+  const signout='<form action="'+root+'/logout" method="post"><button>Sign out</button></form>';
   const page=Math.max(1,Math.min(1000000,parseInt(url.searchParams.get('page'),10)||1));
   const {rows}=await db.query('SELECT sender,email,message,received_at FROM portfolio_enquiries ORDER BY received_at DESC,request_id DESC LIMIT 26 OFFSET $1',[(page-1)*25]);
   return send(200,'<nav><b>Shivam Goel / Portfolio</b>'+signout+'</nav><header><h1>Inbox</h1><a href="'+root+'">Refresh</a></header><small>Newest first · Page '+page+'</small>'+(rows.length?rows.slice(0,25).map(row=>card(row,email)).join(''):'<article>No messages here yet.</article>')+'<footer>'+(page>1?'<a href="?page='+(page-1)+'">Newer</a>':'')+(rows.length>25?'<a href="?page='+(page+1)+'">Older</a>':'')+'</footer>');
