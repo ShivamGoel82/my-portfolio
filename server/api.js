@@ -55,6 +55,11 @@ export function api(db, origin) {
       res.end(status===204 ? '' : JSON.stringify({ok:status<300}));
     };
     try {
+      // Keep legacy API clients intact. Only public homepage visits move.
+      if((req.method==='GET'||req.method==='HEAD') && req.url.split('?')[0]==='/'){
+        res.writeHead(308,{'Location':origin+'/','Referrer-Policy':'no-referrer','Cache-Control':'private, max-age=86400'});
+        return res.end();
+      }
       if(req.method==='GET' && req.url==='/healthz') {
         await db.query('SELECT 1');
         return reply(200);

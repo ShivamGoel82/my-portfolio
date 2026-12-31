@@ -57,3 +57,17 @@ test('Postgres storage, concurrent retries and per-email throttling',{skip:!url}
   assert.deepEqual(extra.map(v=>v.status).sort(),[201,201,429]);
   assert.equal((await send(data)).status,200);
 });
+
+test('legacy root points to the configured site without forwarding query strings',async t=>{
+  const server=api({},origin);
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const base='http://127.0.0.1:'+server.address().port;
+  for(const method of ['GET','HEAD']){
+    const result=await fetch(base+'/?next=https://other.example',{method,redirect:'manual'});
+    assert.equal(result.status,308);
+    assert.equal(result.headers.get('location'),origin+'/');
+    assert.equal(result.headers.get('referrer-policy'),'no-referrer');
+  }
+  assert.equal((await fetch(base+'/',{method:'POST',redirect:'manual'})).status,404);
+});
