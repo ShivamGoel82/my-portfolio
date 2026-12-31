@@ -333,3 +333,4 @@ figcaption a{text-decoration:underline;font-weight:700}
 .role,.name{display:flex;align-items:center;min-height:24px;gap:.16em}
 .paused .hint{display:none}
 @media(prefers-reduced-motion:reduce){.hint{display:none}}
+.compose small a{font-weight:750;text-decoration:underline;overflow-wrap:anywhere}
